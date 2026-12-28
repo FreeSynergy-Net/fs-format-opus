@@ -9,5 +9,6 @@ Version = tag.
 - After the two headers a page is only skipped: its serial (every page, from the first) and its granule come from the 27-byte page header, its body is read and dropped in 4 KiB steps and never reaches the packet reader, so a packet that never ends or a stray serial costs no memory; another serial is `Chained`.
 - A text that is not UTF-8 (vendor or tag) is damage, as in `fs-format-flac` (there the foreign reader decides): one rule in both packages.
 - Memory is a row: `tests/memory.rs` counts the peak allocation of a read over 398 pages of an endless packet (25 MB) with a global counting allocator and wants less than 1 MiB.
+- An empty file is `NotOpus`; a granule position of 0 (the header pages) is no length.
 - Container: `ogg` 0.9.2 (BSD-3-Clause, pure Rust), low level page parser fed from our counted reader; audio packets are dropped as they come.
 - Decoder: none yet (one per package, chosen by the hostile rows of the second slice).

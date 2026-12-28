@@ -193,7 +193,7 @@ fn the_tag_bounds_hold_and_a_lying_count_runs_out_of_bytes() {
     );
     let mut lie = tags("v", &[]);
     let at = lie.len() - 4;
-    lie[at..].copy_from_slice(&4000_u32.to_le_bytes());
+    lie[at..].copy_from_slice(&100_u32.to_le_bytes());
     let f = [page(7, 0, 2, 0, &head(2, 0, 0)), page(7, 1, 0, 0, &lie)].concat();
     assert_eq!(run(&f, &Limits::DEFAULT).unwrap_err(), Refusal::Damaged);
 }
