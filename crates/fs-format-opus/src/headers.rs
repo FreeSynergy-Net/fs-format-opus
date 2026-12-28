@@ -56,9 +56,14 @@ pub(crate) fn identification(packet: &[u8]) -> Result<Identification, Refusal> {
     let output_gain_q8 = i16::from_le_bytes([fixed[8], fixed[9]]);
     let mapping_family = fixed[10];
     if mapping_family != 0 {
-        // stream count, coupled count, then one byte per channel
+        // stream count, coupled count, then one byte per channel (RFC 7845 5.1.1)
         let table = b.take(2 + usize::from(channels)).ok_or(Refusal::Damaged)?;
-        if table[0] == 0 || table[1] > table[0] {
+        let (streams, coupled) = (table[0], table[1]);
+        if streams == 0 || coupled > streams || (mapping_family == 1 && channels > 8) {
+            return Err(Refusal::Damaged);
+        }
+        let used = u16::from(streams) + u16::from(coupled);
+        if table[2..].iter().any(|&m| m != 255 && u16::from(m) >= used) {
             return Err(Refusal::Damaged);
         }
     } else if channels > 2 {

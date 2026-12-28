@@ -30,6 +30,20 @@ fn fill<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Reads and drops `n` bytes in small steps; an end before `n` is an `UnexpectedEof`.
+fn skip<R: Read>(reader: &mut R, mut n: u64) -> io::Result<()> {
+    let mut buf = [0_u8; 4096];
+    while n > 0 {
+        let want = usize::try_from(n).unwrap_or(buf.len()).min(buf.len());
+        let got = reader.read(&mut buf[..want])?;
+        if got == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        n -= got as u64;
+    }
+    Ok(())
+}
+
 /// A reader that counts what it hands out, ends at the byte bound and asks `stop` on every read.
 struct Counted<'a, R> {
     inner: R,
@@ -66,7 +80,7 @@ pub fn read<R: Read>(
         stop,
     };
     let mut packets = BasePacketReader::new();
-    let mut serial = None;
+    let mut serial: Option<u32> = None;
     let mut ident: Option<Identification> = None;
     let mut found = None;
     let mut last_granule = None;
@@ -95,8 +109,33 @@ pub fn read<R: Read>(
             }
             Err(e) => return Err(io_refusal(&e, stop, first_page)),
         }
-        if first_page && &head[..4] != b"OggS" {
-            return Err(Refusal::NotOpus);
+        if &head[..4] != b"OggS" {
+            return Err(if first_page {
+                Refusal::NotOpus
+            } else {
+                Refusal::Damaged
+            });
+        }
+        // the serial of EVERY page is looked at, whether its packets are complete or not: a second logical stream never grows memory
+        let page_serial = u32::from_le_bytes([head[14], head[15], head[16], head[17]]);
+        match serial {
+            None => serial = Some(page_serial),
+            Some(s) if s != page_serial => return Err(Refusal::Chained),
+            Some(_) => {}
+        }
+        let granule = u64::from_le_bytes([
+            head[6], head[7], head[8], head[9], head[10], head[11], head[12], head[13],
+        ]);
+        if headers_done {
+            // after the headers a page is skipped: only its granule is kept, its body never reaches the packet reader
+            let mut table = vec![0_u8; usize::from(head[26])];
+            fill(&mut reader, &mut table).map_err(|e| io_refusal(&e, stop, false))?;
+            let body: u64 = table.iter().map(|&n| u64::from(n)).sum();
+            skip(&mut reader, body).map_err(|e| io_refusal(&e, stop, false))?;
+            if granule != NO_GRANULE {
+                last_granule = Some(granule);
+            }
+            continue;
         }
         let (mut parser, segment_len) = PageParser::new(head).map_err(|_| {
             if first_page {
@@ -118,26 +157,22 @@ pub fn read<R: Read>(
         first_page = false;
         packets.push_page(page).map_err(|_| Refusal::Damaged)?;
         while let Some(packet) = packets.read_packet() {
-            match serial {
-                None => serial = Some(packet.stream_serial()),
-                Some(s) if s != packet.stream_serial() => return Err(Refusal::Chained),
-                Some(_) => {}
-            }
-            if packet.absgp_page() != NO_GRANULE {
-                last_granule = Some(packet.absgp_page());
-            }
-            if found.is_some() {
-                continue; // an audio packet: not kept, not decoded
-            }
             if packet.data.len() > limits.header_bytes {
                 return Err(Refusal::Over(Bound::HeaderBytes));
             }
             match &ident {
                 None => ident = Some(identification(&packet.data)?),
-                Some(_) => found = Some(comments(&packet.data, &limits)?),
+                Some(_) => {
+                    found = Some(comments(&packet.data, &limits)?);
+                    last_granule = None; // the comment header has no length; later pages say it
+                    break;
+                }
             }
         }
-        if found.is_none() && reader.taken > limits.header_bytes as u64 * 2 + 65_307 * 2 {
+        if found.is_some() {
+            // nothing is fed to the packet reader any more: its cache is dropped with it
+            packets = BasePacketReader::new();
+        } else if reader.taken > limits.header_bytes as u64 * 2 + 65_307 * 2 {
             return Err(Refusal::Over(Bound::HeaderBytes));
         }
     }
