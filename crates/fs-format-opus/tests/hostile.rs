@@ -1,87 +1,11 @@
 //! The reader against hostile and broken files: every row builds its bytes by hand (no sample file is committed).
 
+mod common;
+
+use common::{good, head, page, run, tags};
 use fs_format_opus::{Bound, Limits, Refusal, read};
 
 /// The Ogg CRC-32 (polynomial 0x04C11DB7, no reflection, no final xor).
-fn crc(bytes: &[u8]) -> u32 {
-    let mut crc = 0_u32;
-    for &b in bytes {
-        crc ^= u32::from(b) << 24;
-        for _ in 0..8 {
-            crc = if crc & 0x8000_0000 != 0 {
-                (crc << 1) ^ 0x04C1_1DB7
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
-}
-
-/// One page with the given packets (each shorter than 255 bytes per lacing run is split as the standard says).
-fn page(serial: u32, seq: u32, kind: u8, granule: u64, body: &[u8]) -> Vec<u8> {
-    let mut lacing = Vec::new();
-    let mut left = body.len();
-    while left >= 255 {
-        lacing.push(255);
-        left -= 255;
-    }
-    lacing.push(u8::try_from(left).unwrap());
-    let mut out = b"OggS".to_vec();
-    out.push(0);
-    out.push(kind);
-    out.extend_from_slice(&granule.to_le_bytes());
-    out.extend_from_slice(&serial.to_le_bytes());
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
-    out.push(u8::try_from(lacing.len()).unwrap());
-    out.extend_from_slice(&lacing);
-    out.extend_from_slice(body);
-    let sum = crc(&out);
-    out[22..26].copy_from_slice(&sum.to_le_bytes());
-    out
-}
-
-fn head(channels: u8, pre_skip: u16, family: u8) -> Vec<u8> {
-    let mut p = b"OpusHead".to_vec();
-    p.push(1);
-    p.push(channels);
-    p.extend_from_slice(&pre_skip.to_le_bytes());
-    p.extend_from_slice(&44_100_u32.to_le_bytes());
-    p.extend_from_slice(&0_i16.to_le_bytes());
-    p.push(family);
-    p
-}
-
-fn tags(vendor: &str, fields: &[&str]) -> Vec<u8> {
-    let mut p = b"OpusTags".to_vec();
-    p.extend_from_slice(&u32::try_from(vendor.len()).unwrap().to_le_bytes());
-    p.extend_from_slice(vendor.as_bytes());
-    p.extend_from_slice(&u32::try_from(fields.len()).unwrap().to_le_bytes());
-    for f in fields {
-        p.extend_from_slice(&u32::try_from(f.len()).unwrap().to_le_bytes());
-        p.extend_from_slice(f.as_bytes());
-    }
-    p
-}
-
-fn good() -> Vec<u8> {
-    let mut f = page(7, 0, 2, 0, &head(2, 312, 0));
-    f.extend(page(
-        7,
-        1,
-        0,
-        0,
-        &tags("enc 1.0", &["title=Song", "Artist=Ada", "broken", "=empty"]),
-    ));
-    f.extend(page(7, 2, 0, 48_312, &[0xFC; 40]));
-    f.extend(page(7, 3, 4, 96_312, &[0xFC; 40]));
-    f
-}
-
-fn run(bytes: &[u8], limits: &Limits) -> Result<fs_format_opus::Reading, Refusal> {
-    read(bytes, limits, &|| false)
-}
 
 #[test]
 fn a_minimal_file_gives_its_facts() {
@@ -268,66 +192,4 @@ fn no_cut_and_no_flipped_byte_panics() {
         }
         let _ = run(&copy, &Limits::DEFAULT);
     }
-}
-
-#[test]
-fn an_endless_packet_and_a_stray_serial_stay_within_a_page_of_memory() {
-    // after the headers, pages whose lacing is all 255 (a packet that never ends) are skipped, not collected
-    let mut f = page(7, 0, 2, 0, &head(2, 0, 0));
-    f.extend(page(7, 1, 0, 0, &tags("v", &[])));
-    for seq in 2_u32..200 {
-        let mut p = b"OggS".to_vec();
-        p.extend_from_slice(&[0, 1]);
-        p.extend_from_slice(&u64::MAX.to_le_bytes());
-        p.extend_from_slice(&7_u32.to_le_bytes());
-        p.extend_from_slice(&seq.to_le_bytes());
-        p.extend_from_slice(&[0; 4]);
-        p.push(255);
-        p.extend_from_slice(&[255; 255]);
-        p.extend(std::iter::repeat_n(0_u8, 255 * 255));
-        f.extend(p);
-    }
-    let r = run(&f, &Limits::DEFAULT).expect("the headers are whole");
-    assert_eq!(r.duration_micros, None, "no page had a granule position");
-    // a page of another logical stream, even one that never finishes a packet, is refused at its header
-    let mut g = good();
-    let mut stray = b"OggS".to_vec();
-    stray.extend_from_slice(&[0, 0]);
-    stray.extend_from_slice(&u64::MAX.to_le_bytes());
-    stray.extend_from_slice(&99_u32.to_le_bytes());
-    stray.extend_from_slice(&0_u32.to_le_bytes());
-    stray.extend_from_slice(&[0; 4]);
-    stray.push(1);
-    stray.push(255);
-    stray.extend(std::iter::repeat_n(0_u8, 255));
-    g.extend(stray);
-    assert_eq!(run(&g, &Limits::DEFAULT).unwrap_err(), Refusal::Chained);
-}
-
-#[test]
-fn a_mapping_table_is_checked_in_full() {
-    let table = |channels: u8, family: u8, streams: u8, coupled: u8, map: &[u8]| {
-        let mut p = head(channels, 0, family);
-        p.push(streams);
-        p.push(coupled);
-        p.extend_from_slice(map);
-        [page(7, 0, 2, 0, &p), page(7, 1, 0, 0, &tags("v", &[]))].concat()
-    };
-    // 6 channels, family 1: 4 streams, 2 coupled: every mapping byte below 6, or 255
-    assert!(run(&table(6, 1, 4, 2, &[0, 4, 1, 2, 3, 5]), &Limits::DEFAULT).is_ok());
-    assert!(run(&table(6, 1, 4, 2, &[0, 4, 1, 2, 3, 255]), &Limits::DEFAULT).is_ok());
-    assert_eq!(
-        run(&table(6, 1, 4, 2, &[0, 4, 1, 2, 3, 6]), &Limits::DEFAULT).unwrap_err(),
-        Refusal::Damaged
-    );
-    assert_eq!(
-        run(&table(9, 1, 9, 0, &[0; 9]), &Limits::DEFAULT).unwrap_err(),
-        Refusal::Damaged,
-        "family 1 has at most 8 channels"
-    );
-    assert_eq!(
-        run(&table(2, 1, 1, 2, &[0, 1]), &Limits::DEFAULT).unwrap_err(),
-        Refusal::Damaged,
-        "more coupled than streams"
-    );
 }
