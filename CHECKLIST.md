@@ -1,6 +1,5 @@
 # Open work – fs-format-opus
 
-- [ ] 28.12. Memory rows with a counting allocator: a hostile lacing table and an endless packet allocate no more than one page (the rows `an_endless_packet...` check behaviour, not bytes yet).
 - [ ] 28.12. First push for CI (the repo exists since 28.12.); the tests of this head were NOT run locally (`cargo check -p --tests` only): CI decides, fix what it finds. The 2000 flipped-byte row must be green in the first run.
 - [ ] 28.12. The security review of a hostile-input reader (class security) before the first tag; real files (a small corpus made with our own encoder) and a fuzz seed set.
 - [ ] 28.12. Second slice: the decoded samples as a bounded iterator for the module `sounds` (ONE pure-Rust decoder: `opus-decoder` or `opus-rs`, picked by the hostile rows and named in the CHANGELOG; a young crate is always called inside our counted bounds; the libopus oracle is a native dev-dependency kept out of the wasm32 and release graph, with a lock gate row).

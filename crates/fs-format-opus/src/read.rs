@@ -164,7 +164,8 @@ pub fn read<R: Read>(
                 None => ident = Some(identification(&packet.data)?),
                 Some(_) => {
                     found = Some(comments(&packet.data, &limits)?);
-                    last_granule = None; // the comment header has no length; later pages say it
+                    // a page that ends the comment header and also carries audio keeps its granule position
+                    last_granule = (granule != NO_GRANULE).then_some(granule);
                     break;
                 }
             }
