@@ -1,0 +1,15 @@
+[package]
+name = "fs-format-opus"
+description = "FreeSynergy: the Ogg Opus audio format (RFC 7845): the facts and tags of a hostile file, read with counted bounds, a foreign container reader wrapped"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = ["freesynergy"]
+keywords = ["opus", "ogg", "audio", "format"]
+categories = ["multimedia::audio", "parser-implementations"]
+
+[dependencies]
+ogg = "0.9.2"
